@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Daily data update for Gold Compass (driver of scripts/update-data.sh; stdlib only).
+"""Daily data update for Gold Compass. Runs on macOS (scripts/update-data.sh, launchd) and Windows (scripts/install-task.ps1, Task Scheduler).
+Needs: pip install filelock (+ windows-toasts on Windows).
 
 Checks the upstream data sources once a day, rebuilds only the generated Data/ files that depend on a source that changed, runs the
 gates (data consistency check, luacheck, busted, audit score, personal-data scan, load test) in a temporary copy of the repo, and only when every gate passes
-copies the result into the repo, commits, deploys to the gaming PC (scripts/deploy.sh) and pushes to origin. A failure leaves the repo
+copies the result into the repo, commits, deploys to the gaming PC (local copy on Windows, scripts/deploy.sh elsewhere) and pushes to origin. A failure leaves the repo
 exactly as it was (the build never touches it) and sends a notification.
 
 Sources (last seen state in ~/.cache/goldcompass/state.json):
@@ -15,8 +16,10 @@ Sources (last seen state in ~/.cache/goldcompass/state.json):
   ProfessionsTracker 1.2.0 (Thork): CurseForge only, no machine-readable release -> pinned copy in ~/.cache/goldcompass/inputs/
 Politeness: generic User-Agent, 1.2 to 2 s between requests to the same site; robots.txt of both sites allows these paths.
 """
-import argparse, datetime, difflib, fcntl, filecmp, hashlib, json, logging, logging.handlers, os, pathlib, re, shutil, subprocess
+import argparse, datetime, difflib, filecmp, hashlib, json, logging, logging.handlers, os, pathlib, re, shutil, subprocess
 import sys, tempfile, time, urllib.error, urllib.request, zipfile
+
+from filelock import FileLock, Timeout
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 HOME = pathlib.Path.home()
@@ -25,7 +28,11 @@ INPUTS = CACHE_HOME / "inputs"
 STATE_FILE = CACHE_HOME / "state.json"
 LOCK_FILE = CACHE_HOME / "lock"
 PATTERN_FILE = CACHE_HOME / "personal-patterns.txt"      # regex of personal data; kept out of the repo on purpose
-LOG_DIR = HOME / "Library" / "Logs" / "GoldCompass"
+WINDOWS = sys.platform == "win32"
+LOG_DIR = pathlib.Path(os.environ["LOCALAPPDATA"], "GoldCompass", "Logs") if WINDOWS else HOME / "Library" / "Logs" / "GoldCompass"
+ADDON_DIR = pathlib.Path("E:/Programmes/World of Warcraft/_forever_/Interface/AddOns/GoldCompass")
+PYTHON = sys.executable.replace("pythonw", "python")
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)      # Windows: children of the hidden task must not open consoles
 LOG_FILE = LOG_DIR / "data-update.log"
 UA = "GoldCompass-data-build/1.0 (personal addon data build; credit: Data from ForeverDB.net)"
 TOOLS_CACHE = ["cache-foreverdb", "cache-wowforever", "cache-pfquest", "cache-cmangos"]
@@ -86,6 +93,13 @@ def notify(msg):
     log.info("NOTIFY: %s", msg)
     if os.environ.get("GC_NO_NOTIFY"):
         return
+    if WINDOWS:
+        try:
+            from windows_toasts import Toast, WindowsToaster
+            WindowsToaster("Gold Compass").show_toast(Toast([msg]))
+        except Exception as e:                   # a missing notification must never break the run
+            log.warning("notification failed: %s", e)
+        return
     tn = shutil.which("terminal-notifier", path=env_with_path()["PATH"])
     cmd = [tn, "-title", "Gold Compass", "-message", msg, "-group", "goldcompass-data-update"] if tn else \
         ["osascript", "-e", 'display notification "%s" with title "Gold Compass"' % msg.replace("\\", "\\\\").replace('"', '\\"')]
@@ -114,17 +128,28 @@ def now_iso():
 
 def env_with_path():
     env = dict(os.environ)
-    extra = [str(HOME / ".luarocks54" / "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
-    env["PATH"] = ":".join(extra + [p for p in env.get("PATH", "/usr/bin:/bin").split(":") if p not in extra])
+    extra = [str(HOME / ".luarocks54" / "bin"), str(REPO.parent / "tools" / "goldcompass-lua" / "bin"), "/opt/homebrew/bin",
+             "/usr/local/bin"]
+    env["PATH"] = os.pathsep.join(extra + [p for p in env.get("PATH", os.defpath).split(os.pathsep) if p not in extra])
     return env
 
 
 def run(cmd, cwd=None, timeout=180, check=True, stdout_file=None):
     """Runs a command; one running for more than `timeout` seconds is killed. Output tail goes to the log."""
     log.info("$ %s", " ".join(str(c) for c in cmd))
+    env = env_with_path()
+    argv = [str(c) for c in cmd]
+    argv[0] = shutil.which(argv[0], path=env["PATH"]) or argv[0]      # Windows does not find .bat wrappers by bare name
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="strict" if stdout_file else "replace", env=env, creationflags=NO_WINDOW)
     try:
-        p = subprocess.run([str(c) for c in cmd], cwd=cwd, timeout=timeout, capture_output=True, text=True, env=env_with_path())
+        p = subprocess.CompletedProcess(argv, None, *proc.communicate(timeout=timeout))
+        p.returncode = proc.returncode
     except subprocess.TimeoutExpired:
+        if WINDOWS:                              # kill the whole tree: a .bat leaves its child holding the pipes
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, creationflags=NO_WINDOW)
+        proc.kill()
+        proc.communicate()
         raise GateFailed(f"timeout after {timeout}s: {' '.join(str(c) for c in cmd[:3])}")
     out = (p.stdout or "") + (p.stderr or "")
     tail = "\n".join(out.strip().splitlines()[-12:])
@@ -310,10 +335,13 @@ def make_workspace():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="goldcompass-build-"))
     for c in TOOLS_CACHE:
         (REPO / "tools" / c).mkdir(exist_ok=True)
-    subprocess.run(["rsync", "-a", "--exclude=.git", "--exclude=__pycache__"] + [f"--exclude=tools/{c}" for c in TOOLS_CACHE]
-                   + [f"{REPO}/", f"{tmp}/"], check=True)
+    shutil.copytree(REPO, tmp, ignore=shutil.ignore_patterns(".git", "__pycache__", *TOOLS_CACHE), dirs_exist_ok=True)
     for c in TOOLS_CACHE:
-        (tmp / "tools" / c).symlink_to(REPO / "tools" / c)
+        if WINDOWS:                              # a junction needs no privilege, unlike a symlink
+            import _winapi
+            _winapi.CreateJunction(str(REPO / "tools" / c), str(tmp / "tools" / c))
+        else:
+            (tmp / "tools" / c).symlink_to(REPO / "tools" / c)
     return tmp
 
 
@@ -338,7 +366,7 @@ def plan(changed, force):
 
 
 def generate(tmp, todo, v, inputs):
-    py = ["python3", "-I"]
+    py = [PYTHON, "-I", "-X", "utf8"]
     if "data" in todo:
         sub_line(tmp / "tools/build-data.py", r'^SHA = "[0-9a-f]{40}"', f'SHA = "{v["forever_ledger"]["version"]}"')
         run(py + ["tools/build-data.py", "--pt", pt_dir(), "--fl", inputs["forever_ledger"]], cwd=tmp)
@@ -373,6 +401,8 @@ def generate(tmp, todo, v, inputs):
         run(py + ["tools/build-gather.py"] + (["--wowforever-fishing", fishing] if fishing.exists() else []), cwd=tmp)
     if "reagents" in todo:
         run(py + ["tools/build-reagent-sources.py"], cwd=tmp)
+    for f in (f for g in OUTPUT_GLOBS for f in tmp.glob(g)):      # the generators write CRLF on Windows; the repo is LF
+        f.write_bytes(f.read_bytes().replace(b"\r\n", b"\n"))
 
 
 def audit_score(tmp):
@@ -461,12 +491,28 @@ def repo_problem():
     return None
 
 
+def deploy():
+    """Copies the addon into the game folder: a local copy on Windows (same files as scripts/deploy.sh; nothing is deleted)."""
+    if not WINDOWS:
+        return run(["bash", "scripts/deploy.sh"], cwd=REPO, check=False, timeout=180).returncode == 0
+    try:
+        ADDON_DIR.mkdir(parents=True, exist_ok=True)
+        for f in [*REPO.glob("*.toc"), *REPO.glob("*.lua"), REPO / "LICENSE", REPO / "NOTICE", REPO / "THIRD-PARTY"]:
+            shutil.copy2(f, ADDON_DIR)
+        shutil.copytree(REPO / "Data", ADDON_DIR / "Data", dirs_exist_ok=True)
+    except (OSError, shutil.Error) as e:
+        log.warning("copy to %s failed: %s", ADDON_DIR, e)
+        return False
+    log.info("addon copied to %s", ADDON_DIR)
+    return True
+
+
 def deploy_and_push(state):
     """Retries what is pending; each failure leaves its flag set so the next (hourly) run tries again."""
     if state.get("pending_deploy"):
-        p = run(["bash", "scripts/deploy.sh"], cwd=REPO, check=False, timeout=180)
-        state["pending_deploy"] = p.returncode != 0
-        if p.returncode == 0:
+        done = deploy()
+        state["pending_deploy"] = not done
+        if done:
             state["last_deploy"] = now_iso()
     if state.get("pending_push"):
         p = run(["git", "push", "origin", "main"], cwd=REPO, check=False, timeout=120)
@@ -478,7 +524,7 @@ def deploy_and_push(state):
 def pending_text(state):
     out = ""
     if state.get("pending_deploy"):
-        out += " Copie sur le PC en attente (PC éteint)."
+        out += " Copie sur le PC en attente."
     if state.get("pending_push"):
         out += " Envoi GitHub en attente."
     return out
@@ -586,11 +632,11 @@ def main():
     if args.status:
         status(state)
         return 0
-    setup_logging(args.verbose or sys.stdout.isatty())
-    lock = open(LOCK_FILE, "w")
+    setup_logging(args.verbose or bool(sys.stdout and sys.stdout.isatty()))   # pythonw: no stdout
+    lock = FileLock(str(LOCK_FILE))
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+        lock.acquire(timeout=0)
+    except Timeout:
         log.info("another run holds the lock; exiting")
         return 0
     os.chdir(REPO)

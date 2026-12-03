@@ -14,7 +14,8 @@ local EMPTY_REAGENTS_OK = { [3413] = true, [7732] = true, [7924] = true }
 
 local function loadData(dir)
   local ns, names, errs = {}, {}, {}
-  local p = io.popen('ls "' .. dir .. '"')
+  local list = package.config:sub(1, 1) == "\\" and 'dir /b "' .. dir:gsub("/", "\\") .. '"' or 'ls "' .. dir .. '"'
+  local p = io.popen(list)
   for f in p:lines() do if f:match("%.lua$") then names[#names + 1] = f end end
   p:close()
   table.sort(names)

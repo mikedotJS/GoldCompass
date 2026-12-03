@@ -4,15 +4,16 @@ package.path = "tools/?.lua;" .. package.path
 local datacheck = require("datacheck")
 local known = dofile("tools/check-data-known.lua")
 
-local function sh(cmd) assert(os.execute(cmd)) end
+local pldir, plpath = require("pl.dir"), require("pl.path")      -- penlight (a busted dependency): portable file operations
 local function read(path) local h = assert(io.open(path, "rb")); local t = h:read("*a"); h:close(); return t end
 local function write(path, text) local h = assert(io.open(path, "wb")); h:write(text); h:close() end
 
 -- a copy of Data/ in a temporary folder, one file damaged by `change(text) -> text`
 local function damaged(file, change)
-  local dir = os.tmpname()
+  local dir = plpath.tmpname()
   os.remove(dir)
-  sh('mkdir -p "' .. dir .. '" && cp Data/*.lua "' .. dir .. '/"')
+  assert(pldir.makepath(dir))
+  for _, f in ipairs(pldir.getfiles("Data", "*.lua")) do assert(pldir.copyfile(f, dir .. "/" .. plpath.basename(f))) end
   local text = read(dir .. "/" .. file)
   local new = change(text)
   assert.is_not.equals(text, new, "the damage changed nothing")
@@ -21,7 +22,7 @@ local function damaged(file, change)
 end
 local function errorsOf(dir, baseline)
   local report = datacheck.run(dir, baseline, known)
-  sh('rm -rf "' .. dir .. '"')
+  pldir.rmtree(dir)
   return report
 end
 local function mentions(report, text)
@@ -72,7 +73,7 @@ describe("tools/datacheck", function()
   it("warns, without failing, when a file changes size by more than 30 percent", function()
     local dir = damaged("Zones.lua", function(t) return t .. ("-- padding\n"):rep(1000) end)
     local report = datacheck.run(dir, "Data", known)
-    sh('rm -rf "' .. dir .. '"')
+    pldir.rmtree(dir)
     assert.same({}, report.errors)
     assert.equals(1, #report.warnings)
     assert.is_truthy(report.warnings[1]:find("Zones.lua", 1, true))
