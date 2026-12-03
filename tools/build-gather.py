@@ -14,7 +14,7 @@ Points: 4 base-36 characters each, x then y, in tenths of a percent.
 import argparse, html, pathlib, re, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_FDB = pathlib.Path.home() / "Dev/wow-forever-gold-addon/tools/cache-foreverdb"
+DEFAULT_FDB = ROOT / "tools/cache-foreverdb"
 MAX_ZONES = 8
 PROFESSION = {"herb": "herb", "mine": "ore", "fish": "fish"}
 # Forever-only gathered items named by wowforever.be's Herbalism and Mining pages (build 1.60.1.70862) with no known source
