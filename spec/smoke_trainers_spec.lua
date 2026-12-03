@@ -521,7 +521,7 @@ describe("Où l'apprendre: Forever-confirmed places (real data, Horde, Cooking 1
     assert.is_not_nil(book)
     assert.are.same({ 3955, 12033 }, ns.FdbVendors[3413])
     local t = book.target
-    assert.are.equal("pin", t.kind); assert.are.equal("Wulan", t.name); assert.are.same({ 1443, 26.1, 69.7 }, { t.mapID, t.x, t.y })
+    assert.are.equal("pin", t.kind); assert.are.equal("Wulan", t.name); assert.are.same({ 1443, 26.1, 69.6 }, { t.mapID, t.x, t.y })
     assert.is_true(t.confirmed); assert.are.equal("foreverdb", t.source)
     assert.are.equal(10000, book.rec.way.vendorCost)          -- 1 gold, ForeverDB's vendor price
   end)

@@ -422,7 +422,7 @@ describe("HowTo: nearest means nearest in the world, continent first", function(
   it("a Durotar player gets the Barrens beasts first for Light Hide (Kalimdor before the Eastern Kingdoms)", function()
     local ns, place, cont = real()
     local tip = ns.HowTo.Reagent(783, 6, at(cont, 1411, "H", 16, place))
-    for _, name in ipairs({ "Thunderhead", "Silithid Swarmer", "Zhevra Charger" }) do assert.matches(name, texts(tip)) end
+    for _, name in ipairs({ "Thunderhead", "Hecklefang Snarler", "Savannah Highmane" }) do assert.matches(name, texts(tip)) end
     for _, name in ipairs({ "Black Dragon Whelp", "Young Goretusk", "Great Goretusk" }) do assert.is_nil(texts(tip):find(name, 1, true), name) end
     assert.are.equal(1413, tip.target.mapID)
   end)

@@ -35,9 +35,13 @@ describe("ForeverSkinning data", function()
     assert.are.same({ 1022, "Mottled Scytheclaw", 25, 26, forever = true }, ns.Skinning[2318][1])
   end)
 
-  it("has no Forever evidence for the scales: Classic data only (documents the gap)", function()
-    for _, item in ipairs({ 8154, 8167 }) do
-      for _, r in ipairs(ns.Skinning[item] or {}) do assert.is_false(r.forever) end
+  it("has Forever evidence for the scales: Forever-seen beasts and the Classic only rest", function()
+    for item, expected in pairs({ [8154] = { 6, 2 }, [8167] = { 4, 2 } }) do
+      local forever, classic = 0, 0
+      for _, r in ipairs(ns.Skinning[item] or {}) do
+        if r.forever then forever = forever + 1 else classic = classic + 1 end
+      end
+      assert.are.same(expected, { forever, classic }, "item " .. item)
     end
   end)
 end)
