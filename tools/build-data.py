@@ -10,7 +10,7 @@ The Forever Ledger commit is recorded in the header of each generated file.
 import argparse, re, urllib.request, pathlib
 
 REPO = "ivellos/forever-ledger"
-SHA = "5a289da7a2afe3f9195868d7c861cac9d4cb8e9c"
+SHA = "fbafd99a14f6665c4fc898929a51fa465a973078"
 PT_VERSION = "1.2.0"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
